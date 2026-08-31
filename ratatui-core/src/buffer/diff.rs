@@ -1,6 +1,5 @@
 use crate::buffer::{Buffer, Cell, CellDiffOption, CellWidth};
 use crate::layout::Rect;
-use crate::style::{Color, Modifier};
 
 /// A zero-allocation iterator over the differences between two buffers of the same width.
 ///
@@ -37,13 +36,6 @@ struct TrailingState {
     /// visually covers its trailing column and style differences there are invisible.
     force: bool,
 }
-
-/// Modifiers that are visually apparent on a blank (space) cell.
-const VISIBLE_ON_BLANK: Modifier = Modifier::REVERSED
-    .union(Modifier::UNDERLINED)
-    .union(Modifier::SLOW_BLINK)
-    .union(Modifier::RAPID_BLINK)
-    .union(Modifier::CROSSED_OUT);
 
 impl<'prev, 'next> BufferDiff<'prev, 'next> {
     /// Creates a new iterator over the differences between `prev` and `next` terminal cells.
@@ -183,14 +175,9 @@ impl<'next> Iterator for BufferDiff<'_, 'next> {
                         });
                     } else if cell_width == 2 {
                         self.pos += 1;
-                    } else if previous_width > cell_width
-                        && (previous.bg != Color::Reset
-                            || previous.modifier.intersects(VISIBLE_ON_BLANK))
-                    {
-                        // The previous wide character's style is visible on blank cells, so the
-                        // terminal may still show it on the trailing columns even after the
-                        // character is replaced. Force-emit every cell in the trailing range to
-                        // refresh the terminal regardless of whether the buffer content changed.
+                    } else if previous_width > cell_width {
+                        // The previous wide character occupied the trailing columns, so they
+                        // must be refreshed even if both buffers contain blank cells there.
                         self.trailing = Some(TrailingState {
                             next_index: i + 1,
                             end: (i + previous_width).min(len),
@@ -475,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn no_force_update_when_wide_char_has_default_style() {
+    fn wide_char_with_default_style_updates_trailing_cells() {
         use crate::style::Style;
 
         let rect = Rect::new(0, 0, 12, 1);
@@ -487,14 +474,12 @@ mod tests {
 
         let diff: Vec<_> = BufferDiff::new(&prev, &next).collect();
 
-        // Columns 5..=11 include the trailing cells of "，", "世", "界", "！".
-        // Both prev and next hold EMPTY there, and the previous wide chars had default style
-        // (bg=Reset, no visible modifier), so `force=true` is never set and trailing cells
-        // are not emitted.
+        // Both buffers hold EMPTY at these trailing cells, but the terminal still needs the
+        // explicit writes to replace the right half of the preceding wide characters.
         for x in [5u16, 7, 9, 11] {
             assert!(
-                !diff.iter().any(|(dx, dy, _)| *dx == x && *dy == 0),
-                "expected no update for trailing cell at x={x}"
+                diff.iter().any(|(dx, dy, _)| *dx == x && *dy == 0),
+                "expected update for trailing cell at x={x}"
             );
         }
     }
